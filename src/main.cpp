@@ -3,6 +3,7 @@
 #include <commctrl.h>
 #include <mmsystem.h>
 #include <wtsapi32.h>
+#include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 #include <algorithm>
 #include <cwchar>

@@ -55,12 +55,20 @@ try {
         throw "Wrong setup checkpoint: $snapshot"
     }
     # Resume close to the boundary to exercise a real WM_TIMER without a minute-long wait.
-    Set-Content -LiteralPath $statePath -Encoding ascii -Value 'v1 1 300 2 2 0 100 100'
+    Set-Content -LiteralPath $statePath -Encoding ascii -Value 'v1 1 300 2 2 1 100 100'
     Start-Widget
     for ($attempt = 0; $attempt -lt 60 -and (Read-Control 101) -ne '3'; $attempt++) {
         Start-Sleep -Milliseconds 100
     }
     if ((Read-Control 101) -ne '3') { throw 'Live countdown failed to stack an award' }
+    $widget.Refresh()
+    $cpuBefore = $widget.TotalProcessorTime
+    $sample = [Diagnostics.Stopwatch]::StartNew()
+    Start-Sleep -Seconds 15
+    $widget.Refresh()
+    $cpuMs = ($widget.TotalProcessorTime - $cpuBefore).TotalMilliseconds
+    $privateBytes = (Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess = $($widget.Id)").WorkingSetPrivate
+    "Idle sample: {0:N0} ms CPU over {1:N1} s, {2:N2} MiB private working set" -f $cpuMs,$sample.Elapsed.TotalSeconds,($privateBytes/1MB)
     Invoke-CommandId 200 # Use one
     Invoke-CommandId 205 # Light
     Exit-Widget
