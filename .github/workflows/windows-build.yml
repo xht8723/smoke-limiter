@@ -1,0 +1,57 @@
+name: Windows build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/windows-build.yml'
+      - 'CMakeLists.txt'
+      - 'src/**'
+      - 'resources/**'
+      - 'tests/**'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Configure x64 Release
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build native application and tests
+        run: cmake --build build --config Release --parallel
+
+      - name: Test timer arithmetic
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Exercise the built widget
+        run: ./tests/widget.ps1 -Executable ./build/Release/SmokeLimiter.exe
+
+      - name: Inspect release size and imported DLLs
+        shell: pwsh
+        run: |
+          $exe = Get-Item build/Release/SmokeLimiter.exe
+          $finder = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $root = & $finder -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dumpbin = Get-ChildItem "$root/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          $imports = & $dumpbin.FullName /DEPENDENTS $exe.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $imports
+          if ($imports -match 'MSVCP\d+|VCRUNTIME\d+|ucrtbased\.dll') { throw 'Unexpected redistributable runtime dependency' }
+          if ($exe.Length -ge 1MB) { throw 'Executable exceeds the 1 MiB target' }
+          "$($exe.Length) bytes"
+          Get-FileHash $exe.FullName -Algorithm SHA256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SmokeLimiter-windows-x64
+          path: build/Release/SmokeLimiter.exe
+          if-no-files-found: error
+          retention-days: 7
