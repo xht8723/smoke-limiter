@@ -35,7 +35,7 @@ public:
     bool editing{}, ready{}, locked{}, displayOff{}, armed{}, saveFailed{}, highContrast{};
     int dpi = 96;
     HBRUSH background{};
-    HFONT normal{}, large{}, small{};
+    HFONT normal{}, large{}, small{}, countFont{};
     HPOWERNOTIFY displayNotify{};
     winrt::Windows::UI::ViewManagement::UISettings systemTheme{nullptr};
     winrt::event_token colorToken{};
@@ -63,9 +63,10 @@ public:
         if (settings.remaining) timer.deadline = clockNow() + settings.remaining;
         editing = !timer.running();
         createControl(TimeText, L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE);
-        createControl(CountText, L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE);
+        createControl(CountText, L"STATIC", L"", SS_RIGHT | SS_CENTERIMAGE);
         createControl(RemainingLabel, L"STATIC", L"Remaining", SS_CENTER);
-        createControl(AvailableLabel, L"STATIC", L"Available", SS_CENTER);
+        createControl(AvailableLabel, L"STATIC", L"Available", SS_LEFT | SS_CENTERIMAGE);
+        createControl(Use, L"BUTTON", L"Use one", BS_OWNERDRAW | WS_TABSTOP);
         createControl(Heading, L"STATIC", L"Set interval", SS_LEFT);
         createControl(Minutes, L"EDIT", L"", ES_NUMBER | ES_CENTER | ES_AUTOHSCROLL | WS_TABSTOP | WS_BORDER);
         SendMessageW(item(Minutes), EM_SETLIMITTEXT, 4, 0);
@@ -92,21 +93,23 @@ public:
     }
 
     void clearFonts() {
-        for (auto f : {normal, large, small}) if (f) DeleteObject(f);
+        for (auto f : {normal, large, small, countFont}) if (f) DeleteObject(f);
     }
     void makeFonts() {
         auto font = [&](int size, int weight) {
             return CreateFontW(-px(size), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
         };
-        auto oldNormal = normal, oldLarge = large, oldSmall = small;
+        auto oldNormal = normal, oldLarge = large, oldSmall = small, oldCount = countFont;
         normal = font(15, FW_NORMAL); small = font(13, FW_NORMAL); large = font(30, FW_SEMIBOLD);
+        countFont = font(20, FW_SEMIBOLD);
         for (int id = TimeText; id <= Down; ++id) {
-            HFONT f = id == TimeText || id == CountText ? large :
+            HFONT f = id == TimeText ? large : id == CountText ? countFont :
                       id == RemainingLabel || id == AvailableLabel ? small : normal;
             SendMessageW(item(id), WM_SETFONT, reinterpret_cast<WPARAM>(f), FALSE);
         }
-        for (auto f : {oldNormal, oldLarge, oldSmall}) if (f) DeleteObject(f);
+        SendMessageW(item(Use), WM_SETFONT, reinterpret_cast<WPARAM>(normal), FALSE);
+        for (auto f : {oldNormal, oldLarge, oldSmall, oldCount}) if (f) DeleteObject(f);
     }
     void updateTheme() {
         HIGHCONTRASTW hc{sizeof(hc)};
@@ -136,12 +139,12 @@ public:
     }
 
     void layout() {
-        int width = 220;
-        // Widen only for long time or balance strings.
-        if (!editing) {
-            const int digits = static_cast<int>(std::to_wstring(timer.available).size());
-            width += std::max(0, digits - 3) * 19 + (timer.minutes >= 60 ? 32 : 0);
-        }
+        const int split = timer.minutes >= 60 ? 160 : 128;
+        const int countWidth = 13 * static_cast<int>(std::to_wstring(timer.available).size());
+        const int labelWidth = 51, gap = 4;
+        const int headerWidth = countWidth + gap + labelWidth;
+        const int rightWidth = std::max(92, headerWidth + 16);
+        const int width = editing ? 220 : split + rightWidth;
         const int height = editing ? 134 : 80;
         RECT r{}; GetWindowRect(window, &r);
         MONITORINFO mi{sizeof(mi)};
@@ -154,11 +157,13 @@ public:
             SetWindowPos(item(id), nullptr, px(left), px(top), px(w), px(h),
                          SWP_NOZORDER | SWP_NOACTIVATE | (visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
         };
-        const int split = timer.minutes >= 60 ? 160 : 128;
+        const int headerLeft = split + (rightWidth - headerWidth) / 2;
+        const int buttonWidth = std::min(96, rightWidth - 16);
         place(TimeText, 3, 7, split-6, 38, !editing);
-        place(CountText, split+2, 7, std::max(1,width-split-5), 38, !editing);
+        place(CountText, headerLeft, 6, countWidth, 28, !editing);
         place(RemainingLabel, 3, 45, split-6, 22, !editing);
-        place(AvailableLabel, split+2, 45, std::max(1,width-split-5), 22, !editing);
+        place(AvailableLabel, headerLeft + countWidth + gap, 6, labelWidth, 28, !editing);
+        place(Use, split + (rightWidth - buttonWidth) / 2, 39, buttonWidth, 28, !editing);
         place(Heading, 14, 10, 194, 21, editing);
         place(Minutes, 14, 40, 52, 30, editing);
         place(Down, 68, 40, 25, 30, editing);
@@ -199,6 +204,11 @@ public:
             swprintf_s(value, L"%02llu:%02llu", seconds/60, seconds%60);
         setText(TimeText, value);
         setText(CountText, std::to_wstring(timer.available));
+        const bool canUse = timer.available != 0;
+        if (canUse != static_cast<bool>(IsWindowEnabled(item(Use)))) {
+            if (!canUse && GetFocus() == item(Use)) SetFocus(window);
+            EnableWindow(item(Use), canUse);
+        }
         RECT r{}; GetClientRect(window, &r);
         const int filled = static_cast<int>((timer.duration()-timer.remaining(now))*r.right/timer.duration());
         if (filled != progress) {
@@ -210,7 +220,7 @@ public:
     void settle(Millis now) {
         const auto before = timer.available;
         if (!timer.settle(now)) return;
-        if (timer.available >= 1000 && std::to_wstring(before).size() != std::to_wstring(timer.available).size()) layout();
+        if (std::to_wstring(before).size() != std::to_wstring(timer.available).size()) layout();
         save(now);
         if (settings.sound && active())
             PlaySoundW(MAKEINTRESOURCEW(101), GetModuleHandleW(nullptr), SND_RESOURCE | SND_ASYNC | SND_NODEFAULT);
@@ -232,7 +242,7 @@ public:
         case Use: {
             const auto before = timer.available;
             timer.useOne(now);
-            if (before >= 1000 && std::to_wstring(before).size() != std::to_wstring(timer.available).size()) layout();
+            if (std::to_wstring(before).size() != std::to_wstring(timer.available).size()) layout();
             break;
         }
         case Interval:
@@ -282,7 +292,7 @@ public:
         FillRect(dc, &ps.rcPaint, background);
         HBRUSH brush = static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
         SetDCBrushColor(dc, colors.line);
-        FrameRect(dc, &r, brush);
+        if (highContrast) FrameRect(dc, &r, brush);
         if (!editing) {
             const int split = px(timer.minutes >= 60 ? 160 : 128);
             RECT divider{split, px(12), split+1, r.bottom-px(14)};
@@ -315,7 +325,21 @@ public:
         int saved = SaveDC(dc);
         HBRUSH brush = static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
         SetDCBrushColor(dc, bg);
-        FillRect(dc, &box, brush);
+        if (!menu && id == Use && !highContrast) {
+            FillRect(dc, &box, background);
+            SelectObject(dc, brush);
+            SelectObject(dc, GetStockObject(NULL_PEN));
+            const bool disabled = (d.itemState & ODS_DISABLED) != 0;
+            // Mix the theme accent into the surface for the compact action.
+            const int tint = disabled ? 6 : selected ? 42 : 24;
+            auto mix = [tint](int surface, int accent) { return (surface*(100-tint) + accent*tint)/100; };
+            SetDCBrushColor(dc, RGB(mix(GetRValue(colors.bg), GetRValue(colors.accent)),
+                                    mix(GetGValue(colors.bg), GetGValue(colors.accent)),
+                                    mix(GetBValue(colors.bg), GetBValue(colors.accent))));
+            RoundRect(dc, box.left, box.top, box.right, box.bottom, px(10), px(10));
+        } else {
+            FillRect(dc, &box, brush);
+        }
         SetTextColor(dc, fg); SetBkMode(dc, TRANSPARENT); SelectObject(dc, normal);
         if (menu && id >= Use && id <= Quit) {
             RECT textBox = box; textBox.left += px(28);
@@ -468,6 +492,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             app.command(GetFocus() == app.item(Cancel) ? Cancel : Apply); continue;
         }
         if (app.editing && msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) { app.command(Cancel); continue; }
+        if (!app.editing && msg.message == WM_KEYDOWN && IsWindowEnabled(app.item(Use))) {
+            if (msg.wParam == VK_TAB) { SetFocus(app.item(Use)); continue; }
+            if (msg.wParam == VK_RETURN && GetFocus() == app.item(Use)) { app.command(Use); continue; }
+        }
         if (app.editing && IsDialogMessageW(w, &msg)) continue;
         TranslateMessage(&msg); DispatchMessageW(&msg);
     }

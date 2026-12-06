@@ -2,7 +2,7 @@
 
 Smoke Limiter is a small, always-on-top timer for spacing out smoke breaks on Windows. Choose an interval from 1 to 1,440 minutes. Each time it ends, the widget plays a short chime, adds one to **Available**, and starts the next interval. Unused counts carry over.
 
-<img src="design/timer.png" width="420" alt="Design preview of the widget showing 18 minutes and 42 seconds remaining and two breaks available">
+<img src="design/use-one/c-compact.png" width="420" alt="Compact layout design with a countdown on the left and a Use one button below the available count on the right">
 
 ## Run it
 
@@ -10,7 +10,7 @@ Download **SmokeLimiter.exe** from the latest release and run it from any folder
 
 1. Enter the number of minutes between breaks and select **Start timer**.
 2. Drag the widget to a convenient place. **Remaining** shows the time until the next count.
-3. When you take a break, right-click the widget and choose **Use one**. This spends one available count and keeps the current countdown running.
+3. When you take a break, choose **Use one**. The compact layout places the button below the balance. The same command is available in the right-click menu, including in version 1.0.0. Spending a count keeps the current countdown running.
 
 ## Controls
 
