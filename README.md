@@ -6,7 +6,7 @@ Smoke Limiter is a small, always-on-top timer for spacing out smoke breaks on Wi
 
 ## Run it
 
-The app ships as a single `SmokeLimiter.exe` for Windows 10 and 11 on x64 PCs. To get a recent build, sign in to GitHub, open a successful **Windows build** run, and download **SmokeLimiter-windows-x64** under **Artifacts**. Extract the ZIP and run the EXE from any folder. GitHub retains each build artifact for seven days. [Windows builds](https://github.com/xht8723/smoke-limiter/actions/workflows/windows-build.yml)
+Download **SmokeLimiter.exe** from the latest release and run it from any folder on a Windows 10 or 11 x64 PC. [Download the Windows executable](https://github.com/xht8723/smoke-limiter/releases/latest/download/SmokeLimiter.exe)
 
 1. Enter the number of minutes between breaks and select **Start timer**.
 2. Drag the widget to a convenient place. **Remaining** shows the time until the next count.
