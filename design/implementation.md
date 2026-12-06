@@ -4,7 +4,7 @@ Build one native C++ executable for Windows 10 and 11 using MSVC and the Windows
 
 ## Window and commands
 
-Use a topmost Win32 popup with per-monitor DPI awareness. Drag the widget body to move it. Restore its position inside the nearest monitor’s work area. Keep the main window reachable with Alt+Tab. Use ordinary accessible text controls for Remaining and Available, reserving custom GDI painting for the surface, divider and progress line. Cache fonts and brushes until DPI or theme changes.
+Use a topmost Win32 popup with per-monitor DPI awareness. Drag the widget body to move it. Start near the upper-right corner of the primary work area. Keep the main window reachable with Alt+Tab. Use ordinary accessible text controls for Remaining and Available, reserving custom GDI painting for the surface, divider and progress line. Cache fonts and brushes until DPI or theme changes.
 
 | Interaction | Behavior |
 | --- | --- |
@@ -13,7 +13,7 @@ Use a topmost Win32 popup with per-monitor DPI awareness. Drag the widget body t
 | Right-click or Shift+F10 | Open a native popup menu with Use one, Set interval…, Sound on, Appearance and Exit. Disable Use one at zero. Preserve keyboard navigation, selection and checkmarks. |
 | Use one | Deduct exactly one available smoke and keep the current deadline. |
 | Change interval | Show the existing value. Applying a new duration starts a full interval and retains the balance. Cancel leaves the running interval intact. |
-| Exit | Save the remaining duration and balance and end the process. Next launch resumes from that duration. Route ordinary user exits through the menu and honor Windows session shutdown. |
+| Exit | End the session. Next launch opens interval setup with zero available. Route ordinary user exits through the menu and honor Windows session shutdown. |
 
 ## Clock and power use
 
@@ -25,7 +25,7 @@ Before the timer is started, leave it disarmed. While the session is locked or t
 
 ## Appearance
 
-Default to **Follow Windows**. The Appearance submenu also offers **Light** and **Dark**. Persist the choice and apply it immediately to the widget, setup form, input, buttons, menus and focus indicators. Keep the layout identical in all modes. The approved [light draft](timer.png) and [dark menu draft](dark-mode.png) show the two palettes.
+Default to **Follow Windows**. The Appearance submenu also offers **Light** and **Dark**. Apply the choice for the current session to the widget, setup form, input, buttons, menus and focus indicators. Keep the layout identical in all modes. The approved [light draft](timer.png) and [dark menu draft](dark-mode.png) show the two palettes.
 
 | Role | Light | Dark |
 | --- | --- | --- |
@@ -39,7 +39,7 @@ Read the Windows app theme through UISettings. Post theme-change notifications t
 
 ## Local state
 
-Keep one versioned settings file under `%LOCALAPPDATA%\SmokeLimiter`. Save interval, remaining duration at checkpoint, available count, theme, sound preference and window position. Take a checkpoint on start, award, use, settings change, drag end and clean exit. Commit the balance and remaining time together using a same-directory temporary file and atomic replacement. A second launch activates the existing instance. After an abrupt termination, restore the last complete checkpoint. Progress since that checkpoint can be lost. A visible clock tick alone never writes to disk.
+Keep timer state, balance, and preferences in memory. A second launch activates the existing instance. Once the process exits, the next session starts from defaults. The app creates no data directory, settings file, or temporary file.
 
 ## Release checks
 

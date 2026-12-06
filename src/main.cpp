@@ -1,11 +1,14 @@
-#include "storage.h"
+#include "timer.h"
+#include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
+#include <dwmapi.h>
 #include <mmsystem.h>
 #include <wtsapi32.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 #include <algorithm>
+#include <cmath>
 #include <cwchar>
 #include <string>
 
@@ -13,6 +16,7 @@ namespace {
 constexpr wchar_t className[] = L"SmokeLimiter.Widget.1";
 constexpr UINT themeChanged = WM_APP + 1;
 constexpr UINT_PTR clockId = 1;
+enum class Theme : unsigned { system, light, dark };
 enum Id { TimeText = 100, CountText, RemainingLabel, AvailableLabel, Heading, Minutes,
           Unit, Apply, Cancel, Up, Down, Use = 200, Interval, Sound, Appearance,
           SystemTheme, LightTheme, DarkTheme, Quit };
@@ -27,12 +31,40 @@ Millis clockNow() {
 
 struct Colors { COLORREF bg, text, label, accent, onAccent, line, hover; };
 
+COLORREF blend(COLORREF from, COLORREF to, double amount) {
+    auto channel = [amount](int a, int b) { return std::lround(a + (b-a)*amount); };
+    return RGB(channel(GetRValue(from), GetRValue(to)), channel(GetGValue(from), GetGValue(to)),
+               channel(GetBValue(from), GetBValue(to)));
+}
+
+// The interior is a single GDI fill. Only the four small corner patches need blending.
+void fillRoundedButton(HDC dc, const RECT& box, int radius, COLORREF fill, COLORREF surface) {
+    HBRUSH brush = static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+    SetDCBrushColor(dc, fill);
+    FillRect(dc, &box, brush);
+    radius = std::min<int>(radius, std::min(box.right-box.left, box.bottom-box.top)/2);
+    for (int y = 0; y < radius; ++y) {
+        for (int x = 0; x < radius; ++x) {
+            const double dx = radius - x - 0.5, dy = radius - y - 0.5;
+            const double coverage = radius + 0.5 - std::sqrt(dx*dx + dy*dy);
+            if (coverage >= 1) continue;
+            const COLORREF edge = blend(surface, fill, std::max(0.0, coverage));
+            SetPixelV(dc, box.left+x, box.top+y, edge);
+            SetPixelV(dc, box.right-1-x, box.top+y, edge);
+            SetPixelV(dc, box.left+x, box.bottom-1-y, edge);
+            SetPixelV(dc, box.right-1-x, box.bottom-1-y, edge);
+        }
+    }
+}
+
 class Widget {
 public:
     HWND window{};
-    Settings settings = loadSettings();
+    Theme theme = Theme::system;
+    bool sound = true;
     Timer timer;
-    bool editing{}, ready{}, locked{}, displayOff{}, armed{}, saveFailed{}, highContrast{};
+    bool editing = true;
+    bool ready{}, locked{}, displayOff{}, armed{}, highContrast{};
     int dpi = 96;
     HBRUSH background{};
     HFONT normal{}, large{}, small{}, countFont{};
@@ -58,10 +90,9 @@ public:
 
     void initialize() {
         dpi = GetDpiForWindow(window);
-        timer.minutes = settings.minutes;
-        timer.available = settings.available;
-        if (settings.remaining) timer.deadline = clockNow() + settings.remaining;
-        editing = !timer.running();
+        // Older compositors retain square corners; a binary window region would alias.
+        const DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_ROUND;
+        DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
         createControl(TimeText, L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE);
         createControl(CountText, L"STATIC", L"", SS_RIGHT | SS_CENTERIMAGE);
         createControl(RemainingLabel, L"STATIC", L"Remaining", SS_CENTER);
@@ -115,8 +146,8 @@ public:
         HIGHCONTRASTW hc{sizeof(hc)};
         highContrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) &&
                        (hc.dwFlags & HCF_HIGHCONTRASTON);
-        bool dark = settings.theme == Theme::dark;
-        if (settings.theme == Theme::system && systemTheme) {
+        bool dark = theme == Theme::dark;
+        if (theme == Theme::system && systemTheme) {
             try {
                 auto c = systemTheme.GetColorValue(winrt::Windows::UI::ViewManagement::UIColorType::Foreground);
                 dark = 5*c.G + 2*c.R + c.B > 8*128;
@@ -133,6 +164,8 @@ public:
             colors = {RGB(248,245,239), RGB(37,39,36), RGB(80,86,80), RGB(49,102,66),
                       RGB(255,255,255), RGB(194,192,184), RGB(225,233,224)};
         }
+        const COLORREF border = highContrast ? DWMWA_COLOR_DEFAULT : DWMWA_COLOR_NONE;
+        DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &border, sizeof(border));
         if (background) DeleteObject(background);
         background = CreateSolidBrush(colors.bg);
         RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
@@ -152,7 +185,6 @@ public:
         const int x = std::clamp<int>(r.left, mi.rcWork.left, std::max<LONG>(mi.rcWork.left, mi.rcWork.right-px(width)));
         const int y = std::clamp<int>(r.top, mi.rcWork.top, std::max<LONG>(mi.rcWork.top, mi.rcWork.bottom-px(height)));
         SetWindowPos(window, HWND_TOPMOST, x, y, px(width), px(height), SWP_NOACTIVATE);
-        SetWindowRgn(window, CreateRoundRectRgn(0, 0, px(width)+1, px(height)+1, px(16), px(16)), TRUE);
         auto place = [&](int id, int left, int top, int w, int h, bool visible) {
             SetWindowPos(item(id), nullptr, px(left), px(top), px(w), px(h),
                          SWP_NOZORDER | SWP_NOACTIVATE | (visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
@@ -181,19 +213,6 @@ public:
             armed = SetCoalescableTimer(window, clockId, 1000, nullptr, 80) != 0;
         if (!needed && armed) { KillTimer(window, clockId); armed = false; }
     }
-    void save(Millis now) {
-        RECT r{}; GetWindowRect(window, &r);
-        settings.position = {r.left, r.top};
-        settings.minutes = timer.minutes;
-        settings.available = timer.available;
-        settings.remaining = timer.remaining(now);
-        if (saveSettings(settings)) { saveFailed = false; return; }
-        if (!saveFailed) {
-            saveFailed = true;
-            MessageBoxW(window, L"Windows could not save your timer. Check access to your Local AppData folder.",
-                        L"Smoke Limiter", MB_OK | MB_ICONWARNING);
-        }
-    }
     void refresh(Millis now) {
         if (!timer.running() || editing) return;
         const auto seconds = (timer.remaining(now) + 999) / 1000;
@@ -221,8 +240,7 @@ public:
         const auto before = timer.available;
         if (!timer.settle(now)) return;
         if (std::to_wstring(before).size() != std::to_wstring(timer.available).size()) layout();
-        save(now);
-        if (settings.sound && active())
+        if (sound && active())
             PlaySoundW(MAKEINTRESOURCEW(101), GetModuleHandleW(nullptr), SND_RESOURCE | SND_ASYNC | SND_NODEFAULT);
     }
     void tick() {
@@ -274,14 +292,13 @@ public:
         case Cancel:
             if (timer.running()) { editing = false; layout(); SetFocus(window); refresh(now); }
             return;
-        case Sound: settings.sound = !settings.sound; break;
+        case Sound: sound = !sound; break;
         case SystemTheme: case LightTheme: case DarkTheme:
-            settings.theme = static_cast<Theme>(id-SystemTheme);
+            theme = static_cast<Theme>(id-SystemTheme);
             updateTheme(); break;
-        case Quit: save(now); DestroyWindow(window); return;
+        case Quit: DestroyWindow(window); return;
         default: return;
         }
-        save(now);
         refresh(now);
     }
 
@@ -326,17 +343,9 @@ public:
         HBRUSH brush = static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
         SetDCBrushColor(dc, bg);
         if (!menu && id == Use && !highContrast) {
-            FillRect(dc, &box, background);
-            SelectObject(dc, brush);
-            SelectObject(dc, GetStockObject(NULL_PEN));
             const bool disabled = (d.itemState & ODS_DISABLED) != 0;
-            // Mix the theme accent into the surface for the compact action.
-            const int tint = disabled ? 6 : selected ? 42 : 24;
-            auto mix = [tint](int surface, int accent) { return (surface*(100-tint) + accent*tint)/100; };
-            SetDCBrushColor(dc, RGB(mix(GetRValue(colors.bg), GetRValue(colors.accent)),
-                                    mix(GetGValue(colors.bg), GetGValue(colors.accent)),
-                                    mix(GetBValue(colors.bg), GetBValue(colors.accent))));
-            RoundRect(dc, box.left, box.top, box.right, box.bottom, px(10), px(10));
+            const double tint = disabled ? 0.06 : selected ? 0.42 : 0.24;
+            fillRoundedButton(dc, box, px(5), blend(colors.bg, colors.accent, tint), colors.bg);
         } else {
             FillRect(dc, &box, brush);
         }
@@ -372,9 +381,9 @@ public:
             InsertMenuItemW(dest, GetMenuItemCount(dest), TRUE, &m);
         };
         for (int id = SystemTheme; id <= DarkTheme; ++id)
-            append(appearance, id, static_cast<unsigned>(id-SystemTheme) == static_cast<unsigned>(settings.theme) ? MFS_CHECKED : 0);
+            append(appearance, id, static_cast<unsigned>(id-SystemTheme) == static_cast<unsigned>(theme) ? MFS_CHECKED : 0);
         append(root, Use, timer.available ? 0 : MFS_DISABLED);
-        append(root, Interval); append(root, Sound, settings.sound ? MFS_CHECKED : 0);
+        append(root, Interval); append(root, Sound, sound ? MFS_CHECKED : 0);
         append(root, Appearance, 0, appearance); AppendMenuW(root, MF_SEPARATOR, 0, nullptr); append(root, Quit);
         // Own the brush for the entire nested menu loop, including live system-theme changes.
         HBRUSH menuBg = CreateSolidBrush(colors.bg);
@@ -422,7 +431,7 @@ LRESULT CALLBACK wndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CONTEXTMENU: a->menu({GET_X_LPARAM(lp),GET_Y_LPARAM(lp)}); return 0;
     case WM_RBUTTONUP: { POINT p{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)}; ClientToScreen(w, &p); a->menu(p); return 0; }
     case WM_LBUTTONDOWN: SendMessageW(w, WM_NCLBUTTONDOWN, HTCAPTION, lp); return 0;
-    case WM_EXITSIZEMOVE: { auto now = clockNow(); a->settle(now); a->save(now); return 0; }
+    case WM_EXITSIZEMOVE: a->tick(); return 0;
     case WM_DPICHANGED: {
         a->dpi = HIWORD(wp);
         auto* r = reinterpret_cast<RECT*>(lp);
@@ -447,9 +456,6 @@ LRESULT CALLBACK wndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return TRUE;
     case WM_CLOSE: return 0; // Explicit Exit command owns ordinary shutdown.
     case WM_QUERYENDSESSION: return TRUE;
-    case WM_ENDSESSION:
-        if (wp) { auto now = clockNow(); a->settle(now); a->save(now); }
-        return 0;
     case WM_DESTROY: a->cleanup(); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(w,msg,wp,lp);
@@ -471,12 +477,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     if (!RegisterClassW(&wc)) return 1;
     Widget app;
-    POINT p = app.settings.position;
-    if (p.x == CW_USEDEFAULT) {
-        RECT work{}; SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
-        const int scale = GetDpiForSystem();
-        p = {work.right-MulDiv(244,scale,96), work.top+MulDiv(24,scale,96)};
-    }
+    RECT work{}; SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
+    const int scale = GetDpiForSystem();
+    POINT p{work.right-MulDiv(244,scale,96), work.top+MulDiv(24,scale,96)};
     HWND w = CreateWindowExW(WS_EX_TOPMOST | WS_EX_APPWINDOW, className, L"Smoke Limiter",
         WS_POPUP | WS_CLIPCHILDREN, p.x,p.y,220,80,nullptr,nullptr,instance,&app);
     if (!w) return 1;

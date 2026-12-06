@@ -22,13 +22,15 @@ Right-click the widget, or focus it and press **Shift+F10**, to open the menu.
 | **Set interval…** | Starts a fresh interval at the chosen duration and keeps the balance. |
 | **Sound on** | Toggles the chime that marks a completed interval. |
 | **Appearance** | Selects **Follow Windows**, **Light**, or **Dark**. Windows contrast themes take precedence. |
-| **Exit** | Saves the balance and remaining time, then closes the widget. The countdown resumes on the next launch. |
+| **Exit** | Ends the session. The next launch opens interval setup with zero available. |
 
 If the PC sleeps while the widget is running, elapsed time still counts. For example, sleeping for 90 minutes at the start of a 30-minute interval adds three to the balance. The widget plays at most one chime when catching up.
 
 ## Local data
 
-The widget works offline. It stores the current balance, interval, remaining time, sound and theme preferences, and window position in `%LOCALAPPDATA%\SmokeLimiter\state.txt`. To reset it, choose **Exit** and delete that file. After an unexpected shutdown, the widget restores its most recent saved state.
+The current source keeps the timer, balance, and preferences in memory for one session. Every launch opens setup with a 45-minute interval, zero available, sound on, and **Follow Windows** selected. The widget creates no settings or temporary files.
+
+Earlier builds, including v1.0.0, saved state in `%LOCALAPPDATA%\SmokeLimiter\state.txt`. The session-only version ignores that file.
 
 ## Build from source
 
@@ -40,4 +42,4 @@ cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-The resulting executable is `build\Release\SmokeLimiter.exe`. It uses C++17, Win32 and GDI, links the C++ runtime statically, and embeds the chime. The GitHub Actions build also launches the widget to exercise setup, interval completion, spending a count, theme changes, saving, and restart. [Implementation notes](design/implementation.md)
+The resulting executable is `build\Release\SmokeLimiter.exe`. It uses C++17, Win32 and GDI, links the C++ runtime statically, and embeds the chime. The GitHub Actions build also launches the widget to exercise setup, interval completion, spending a count, theme changes, and restarting with a fresh session. [Implementation notes](design/implementation.md)

@@ -2,14 +2,13 @@ param([Parameter(Mandatory)][string]$Executable)
 $ErrorActionPreference = 'Stop'
 $executablePath = (Resolve-Path -LiteralPath $Executable).Path
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) ("smoke-limiter-test-" + [Guid]::NewGuid())
-$statePath = Join-Path $testRoot 'SmokeLimiter/state.txt'
 Add-Type @'
 using System;
 using System.Text;
 using System.Runtime.InteropServices;
 public static class WidgetTest {
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
-    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool SetDlgItemInt(IntPtr window, int id, uint value, bool signedValue);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr window, uint msg, IntPtr w, StringBuilder text);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
@@ -30,12 +29,32 @@ public static class WidgetTest {
                    GetPixel(dc, r.right-1, r.bottom/2) == expected;
         } finally { ReleaseDC(window, dc); }
     }
+    public static bool HasBlendedCorner(IntPtr button) {
+        Rect r;
+        if (!GetClientRect(button, out r)) return false;
+        RedrawWindow(button, IntPtr.Zero, IntPtr.Zero, 0x101);
+        IntPtr dc = GetDC(button);
+        try {
+            uint surface = GetPixel(dc, 0, 0);
+            uint fill = GetPixel(dc, r.right/2, 0);
+            uint lo = Math.Min(surface, fill), hi = Math.Max(surface, fill);
+            for (int x = 1; x < r.right/2; ++x) {
+                uint pixel = GetPixel(dc, x, 0);
+                if (lo < pixel && pixel < hi) return true;
+            }
+            return false;
+        } finally { ReleaseDC(button, dc); }
+    }
 }
 '@
 function Start-Widget {
     $info = [Diagnostics.ProcessStartInfo]::new($executablePath)
     $info.UseShellExecute = $false
+    $info.WorkingDirectory = $testRoot
     $info.EnvironmentVariables['LOCALAPPDATA'] = $testRoot
+    $info.EnvironmentVariables['APPDATA'] = $testRoot
+    $info.EnvironmentVariables['TEMP'] = $testRoot
+    $info.EnvironmentVariables['TMP'] = $testRoot
     $script:widget = [Diagnostics.Process]::Start($info)
     for ($attempt = 0; $attempt -lt 100; $attempt++) {
         $widget.Refresh()
@@ -49,7 +68,7 @@ function Start-Widget {
     throw 'Widget window did not appear'
 }
 function Invoke-CommandId([int]$id) {
-    if (![WidgetTest]::PostMessage($window, 0x111, [IntPtr]$id, [IntPtr]::Zero)) { throw "Command $id failed" }
+    $null = [WidgetTest]::Send($window, 0x111, [IntPtr]$id, [IntPtr]::Zero)
 }
 function Read-Control([int]$id) {
     $buf = [Text.StringBuilder]::new(64)
@@ -61,29 +80,32 @@ function Exit-Widget {
     Invoke-CommandId 207
     if (!$widget.WaitForExit(5000) -or $widget.ExitCode -ne 0) { throw 'Unclean exit' }
 }
+function Wait-ForAward {
+    $timeout = [Diagnostics.Stopwatch]::StartNew()
+    while ((Read-Control 101) -eq '0' -and $timeout.Elapsed.TotalSeconds -lt 70) {
+        Start-Sleep -Milliseconds 250
+    }
+    if ((Read-Control 101) -ne '1') { throw 'Live countdown failed to award one count' }
+}
+function Assert-NoAppFiles {
+    if (Get-ChildItem -LiteralPath $testRoot -Force) { throw 'Widget created an entry in its working, settings, or temporary directory' }
+}
 try {
+    $null = New-Item -ItemType Directory -Path $testRoot
     Start-Widget
     if ((Read-Control 107) -ne 'Start timer') { throw 'Missing setup form' }
     Invoke-CommandId 202 # Mute the chime in this test session.
     Invoke-CommandId 206 # Dark
+    if (![WidgetTest]::SetDlgItemInt($window, 105, 1, $false)) { throw 'Cannot set the interval' }
     Invoke-CommandId 107 # Start
-    Exit-Widget
-    $snapshot = (Get-Content -Raw -LiteralPath $statePath).Trim().Split(' ')
-    if ($snapshot[1] -ne '45' -or [long]$snapshot[2] -le 0 -or $snapshot[4] -ne '2' -or $snapshot[5] -ne '0') {
-        throw "Wrong setup checkpoint: $snapshot"
-    }
-    # Resume close to the boundary to exercise a real WM_TIMER without a minute-long wait.
-    Set-Content -LiteralPath $statePath -Encoding ascii -Value 'v1 1 300 2 2 1 100 100'
-    Start-Widget
-    for ($attempt = 0; $attempt -lt 60 -and (Read-Control 101) -ne '3'; $attempt++) {
-        Start-Sleep -Milliseconds 100
-    }
-    if ((Read-Control 101) -ne '3') { throw 'Live countdown failed to stack an award' }
+    Assert-NoAppFiles
+    Wait-ForAward
     $useButton = [WidgetTest]::GetDlgItem($window, 200)
     if (![WidgetTest]::IsWindowVisible($useButton) -or ![WidgetTest]::IsWindowEnabled($useButton) -or (Read-Control 200) -ne 'Use one') {
         throw 'Missing enabled Use one button'
     }
     if (![WidgetTest]::HasUniformSides($window, 0x252623)) { throw 'Dark side pixels differ from the widget surface' }
+    if (![WidgetTest]::HasBlendedCorner($useButton)) { throw 'Enabled button has a hard pixel edge' }
     $widget.Refresh()
     $cpuBefore = $widget.TotalProcessorTime
     $sample = [Diagnostics.Stopwatch]::StartNew()
@@ -93,23 +115,28 @@ try {
     $privateBytes = (Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess = $($widget.Id)").WorkingSetPrivate
     "Idle sample: {0:N0} ms CPU over {1:N1} s, {2:N2} MiB private working set" -f $cpuMs,$sample.Elapsed.TotalSeconds,($privateBytes/1MB)
     $remaining = Read-Control 100
-    foreach ($expected in '2','1','0') {
-        $null = [WidgetTest]::Send($useButton, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) # BM_CLICK
-        if ((Read-Control 101) -ne $expected) { throw "Use one button did not update count to $expected" }
-    }
+    $null = [WidgetTest]::Send($useButton, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) # BM_CLICK
+    if ((Read-Control 101) -ne '0') { throw 'Use one button did not spend the count' }
     if ([WidgetTest]::IsWindowEnabled($useButton) -or ![WidgetTest]::IsWindowVisible($useButton)) {
         throw 'Button must remain visible and disabled at zero'
     }
     if ((Read-Control 100) -gt $remaining) { throw 'Spending a count reset the countdown' }
     $null = [WidgetTest]::Send($window, 0x111, [IntPtr]205, [IntPtr]::Zero) # Light
     if (![WidgetTest]::HasUniformSides($window, 0xEFF5F8)) { throw 'Light side pixels differ from the widget surface' }
+    if (![WidgetTest]::HasBlendedCorner($useButton)) { throw 'Disabled button has a hard pixel edge' }
+    Wait-ForAward # Exit with a positive balance to check it is discarded.
     Exit-Widget
-    $snapshot = (Get-Content -Raw -LiteralPath $statePath).Trim().Split(' ')
-    if ($snapshot[3] -ne '0' -or $snapshot[4] -ne '1' -or [long]$snapshot[2] -gt 60000) {
-        throw "Wrong final checkpoint: $snapshot"
-    }
-    'Widget setup, award, use, appearance, mute, save, and restart passed.'
+    Assert-NoAppFiles
+    Start-Widget
+    if ((Read-Control 107) -ne 'Start timer' -or (Read-Control 105) -ne '45') { throw 'New session did not start in default setup' }
+    Invoke-CommandId 107
+    if ((Read-Control 101) -ne '0') { throw 'Balance carried over from the previous session' }
+    Exit-Widget
+    Assert-NoAppFiles
+    'Widget setup, award, use, appearance, fresh restart, and file checks passed.'
 } finally {
     if ($widget -and !$widget.HasExited) { $widget.Kill(); $widget.WaitForExit() }
-    if (Test-Path -LiteralPath $statePath) { Remove-Item -LiteralPath $statePath }
+    if ((Test-Path -LiteralPath $testRoot) -and !(Get-ChildItem -LiteralPath $testRoot -Force)) {
+        [IO.Directory]::Delete($testRoot)
+    }
 }
