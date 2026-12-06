@@ -67,7 +67,7 @@ public:
     bool ready{}, locked{}, displayOff{}, armed{}, highContrast{};
     int dpi = 96;
     HBRUSH background{};
-    HFONT normal{}, large{}, small{}, countFont{};
+    HFONT normal{}, large{}, labelFont{}, countFont{};
     HPOWERNOTIFY displayNotify{};
     winrt::Windows::UI::ViewManagement::UISettings systemTheme{nullptr};
     winrt::event_token colorToken{};
@@ -124,19 +124,19 @@ public:
     }
 
     void clearFonts() {
-        for (auto f : {normal, large, small, countFont}) if (f) DeleteObject(f);
+        for (auto f : {normal, large, labelFont, countFont}) if (f) DeleteObject(f);
     }
     void makeFonts() {
         auto font = [&](int size, int weight) {
             return CreateFontW(-px(size), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
         };
-        auto oldNormal = normal, oldLarge = large, oldSmall = small, oldCount = countFont;
-        normal = font(15, FW_NORMAL); small = font(13, FW_NORMAL); large = font(30, FW_SEMIBOLD);
+        auto oldNormal = normal, oldLarge = large, oldSmall = labelFont, oldCount = countFont;
+        normal = font(15, FW_NORMAL); labelFont = font(13, FW_NORMAL); large = font(30, FW_SEMIBOLD);
         countFont = font(20, FW_SEMIBOLD);
         for (int id = TimeText; id <= Down; ++id) {
             HFONT f = id == TimeText ? large : id == CountText ? countFont :
-                      id == RemainingLabel || id == AvailableLabel ? small : normal;
+                      id == RemainingLabel || id == AvailableLabel ? labelFont : normal;
             SendMessageW(item(id), WM_SETFONT, reinterpret_cast<WPARAM>(f), FALSE);
         }
         SendMessageW(item(Use), WM_SETFONT, reinterpret_cast<WPARAM>(normal), FALSE);
