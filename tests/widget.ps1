@@ -8,7 +8,8 @@ using System.Text;
 using System.Runtime.InteropServices;
 public static class WidgetTest {
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
-    [DllImport("user32.dll")] public static extern bool SetDlgItemInt(IntPtr window, int id, uint value, bool signedValue);
+    [DllImport("user32.dll", EntryPoint="SendMessageW", CharSet=CharSet.Unicode)] public static extern IntPtr SetText(IntPtr window, uint msg, IntPtr w, string text);
+    [DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr window, uint msg, IntPtr w, StringBuilder text);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
@@ -85,19 +86,25 @@ function Wait-ForAward {
     while ((Read-Control 101) -eq '0' -and $timeout.Elapsed.TotalSeconds -lt 70) {
         Start-Sleep -Milliseconds 250
     }
-    if ((Read-Control 101) -ne '1') { throw 'Live countdown failed to award one count' }
+    if ((Read-Control 101) -ne '1') { throw "Expected one available after the interval, got $(Read-Control 101) with $(Read-Control 100) remaining" }
 }
 function Assert-NoAppFiles {
     if (Get-ChildItem -LiteralPath $testRoot -Force) { throw 'Widget created an entry in its working, settings, or temporary directory' }
 }
 try {
     $null = New-Item -ItemType Directory -Path $testRoot
+    # Keep the runner display awake while testing the visible widget's clock.
+    $previousPowerState = [WidgetTest]::SetThreadExecutionState(0x80000003u)
     Start-Widget
     if ((Read-Control 107) -ne 'Start timer') { throw 'Missing setup form' }
     Invoke-CommandId 202 # Mute the chime in this test session.
     Invoke-CommandId 206 # Dark
-    if (![WidgetTest]::SetDlgItemInt($window, 105, 1, $false)) { throw 'Cannot set the interval' }
+    $minutes = [WidgetTest]::GetDlgItem($window, 105)
+    $null = [WidgetTest]::SetText($minutes, 0x000C, [IntPtr]::Zero, '1')
+    if ((Read-Control 105) -ne '1') { throw 'Cannot set the interval' }
     Invoke-CommandId 107 # Start
+    $started = Read-Control 100
+    if ($started -notmatch '^(01:00|00:[0-5][0-9])$') { throw "Expected one-minute countdown, got $started" }
     Assert-NoAppFiles
     Wait-ForAward
     $useButton = [WidgetTest]::GetDlgItem($window, 200)
@@ -135,6 +142,7 @@ try {
     Assert-NoAppFiles
     'Widget setup, award, use, appearance, fresh restart, and file checks passed.'
 } finally {
+    if ($previousPowerState) { $null = [WidgetTest]::SetThreadExecutionState($previousPowerState) }
     if ($widget -and !$widget.HasExited) { $widget.Kill(); $widget.WaitForExit() }
     if ((Test-Path -LiteralPath $testRoot) -and !(Get-ChildItem -LiteralPath $testRoot -Force)) {
         [IO.Directory]::Delete($testRoot)
